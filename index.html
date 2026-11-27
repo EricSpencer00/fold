@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fold</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#0d0e12}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+
+// ---- search: a chain of 2x1 bricks, each hinged on a far corner of the last ----
+// brick = hinge vertex h, length axis d, width axis s: cells h + [0,2]d + [0,1]s
+const occ = new Set(), K = (x, y) => x + ',' + y;
+const rot = (x, y, q) => q === 0 ? [x, y] : q === 1 ? [-y, x] : q === 2 ? [-x, -y] : [y, -x];
+const cellsOf = b => [0, 1].map(i => K(Math.floor(b.hx + (i + .5) * b.dx + .5 * b.sx), Math.floor(b.hy + (i + .5) * b.dy + .5 * b.sy)));
+const far = b => { const x = b.hx + 2 * b.dx, y = b.hy + 2 * b.dy; return [[x, y], [x + b.sx, y + b.sy]]; };
+const REACH = 150;
+
+function next(b) {
+  const [f1, f2] = far(b), out = [], seen = new Set();
+  for (const [h, s] of [[f1, [b.sx, b.sy]], [f2, [-b.sx, -b.sy]]]) for (const q of [0, 1, 2, 3]) {
+    const [dx, dy] = rot(b.dx, b.dy, q), [sx, sy] = rot(s[0], s[1], q);
+    const n = { hx: h[0], hy: h[1], dx, dy, sx, sy, q, d0: [b.dx, b.dy], s0: s };
+    n.ks = cellsOf(n);
+    if (n.ks.some(k => occ.has(k))) continue;
+    const id = n.ks.slice().sort().join('|');
+    if (seen.has(id)) continue;
+    seen.add(id); out.push(n);
+  }
+  return out;
+}
+
+// cells the chain could still reach from b, capped; small means b walled itself in
+function reach(b) {
+  const key = n => n.ks.slice().sort().join('|') + '>' + far(n);
+  const seen = new Set([key(b)]), cells = new Set(), queue = [b];
+  while (queue.length && cells.size < REACH) {
+    const x = queue.shift();
+    for (const n of next(x)) {
+      if (n.ks.some(k => b.ks.includes(k) || (x.p && x.p.ks.includes(k)))) continue;
+      const k = key(n);
+      if (seen.has(k)) continue;
+      seen.add(k); n.p = x; n.ks.forEach(c => cells.add(c)); queue.push(n);
+    }
+  }
+  return cells.size;
+}
+
+// children in DFS order: tightest fold first, straight extension last
+function options(b) {
+  const out = [];
+  for (const n of next(b)) {
+    n.ks.forEach(k => occ.add(k));
+    const r = reach(n);
+    let touch = 0;
+    for (const k of n.ks) {
+      const [x, y] = k.split(',').map(Number);
+      for (const [ex, ey] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const kk = K(x + ex, y + ey);
+        if (occ.has(kk) && !n.ks.includes(kk)) touch++;
+      }
+    }
+    n.ks.forEach(k => occ.delete(k));
+    if (r > 0 && r < REACH) continue;
+    n.score = n.q === 0 ? -9 : touch + Math.random();
+    out.push(n);
+  }
+  return out.sort((a, b) => b.score - a.score);
+}
+
+const root = { hx: 0, hy: 0, dx: 1, dy: 0, sx: 0, sy: 1, q: 0 };
+root.ks = cellsOf(root); root.ks.forEach(k => occ.add(k));
+const stack = [{ b: root, opts: options(root) }];
+
+// ---- scene ----
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0d0e12);
+scene.fog = new THREE.Fog(0x0d0e12, 30, 70);
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 200);
+
+scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x1a1410, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, near: 1, far: 80 });
+sun.shadow.bias = -0.0005;
+scene.add(sun, sun.target);
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.ShadowMaterial({ opacity: 0.45 }));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const H = 0.32;
+const geo = new RoundedBoxGeometry(1.88, H, 0.88, 2, 0.07);
+const mat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.05 });
+const CAP = 40000;
+const bricks = new THREE.InstancedMesh(geo, mat, CAP);
+bricks.castShadow = bricks.receiveShadow = true;
+bricks.count = 0;
+bricks.frustumCulled = false;
+scene.add(bricks);
+const moving = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.05 }));
+moving.castShadow = true;
+moving.visible = false;
+scene.add(moving);
+
+const hue = i => new THREE.Color().setHSL((0.58 + i * 0.0021) % 1, 0.55, 0.56);
+const RED = new THREE.Color(0xff4f45);
+const tmp = new THREE.Object3D();
+
+// grid (x, y) -> world (x, 0, -y); pose a brick of length len hinged at h along angle a
+function pose(obj, h, a, side, len, lift) {
+  const dx = Math.cos(a), dy = Math.sin(a), sx = Math.cos(a + side), sy = Math.sin(a + side);
+  const cx = h[0] + dx * len / 2 + sx * 0.5, cy = h[1] + dy * len / 2 + sy * 0.5;
+  obj.position.set(cx, H / 2 + lift, -cy);
+  obj.rotation.set(0, a, 0);
+  obj.scale.set(Math.max(len / 2, 1e-3), 1, 1);
+}
+const angleOf = (x, y) => Math.atan2(y, x);
+const sideOf = (d, s) => (d[0] * s[1] - d[1] * s[0]) > 0 ? Math.PI / 2 : -Math.PI / 2;
+
+let offset = 0; // stack index of instance 0
+function setInstance(i) {
+  const b = stack[i].b;
+  pose(tmp, [b.hx, b.hy], angleOf(b.dx, b.dy), sideOf([b.dx, b.dy], [b.sx, b.sy]), 2, 0);
+  tmp.updateMatrix();
+  bricks.setMatrixAt(i - offset, tmp.matrix);
+  bricks.setColorAt(i - offset, hue(i));
+}
+function addInstance(i) {
+  if (i - offset >= CAP) { offset += CAP / 2; for (let j = offset; j < i; j++) setInstance(j); }
+  setInstance(i);
+  bricks.count = i - offset + 1;
+  bricks.instanceMatrix.needsUpdate = true;
+  bricks.instanceColor.needsUpdate = true;
+}
+addInstance(0);
+
+// motion of brick n: extend straight off the last brick, then swing about the hinge
+function motion(n) {
+  const a0 = angleOf(n.d0[0], n.d0[1]), side = sideOf(n.d0, n.s0);
+  const turn = n.q === 1 ? Math.PI / 2 : n.q === 3 ? -Math.PI / 2 : n.q === 2 ? -Math.sign(side) * Math.PI : 0;
+  return { h: [n.hx, n.hy], a0, side, turn, ext: 0.16, swing: turn ? 0.14 + 0.13 * Math.abs(turn) / (Math.PI / 2) : 0 };
+}
+const ease = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+function poseAt(m, t) { // t in seconds from the start of the forward motion
+  if (t < m.ext) return pose(moving, m.h, m.a0, m.side, 2 * ease(t / m.ext), 0);
+  const u = m.swing ? ease(Math.min(1, (t - m.ext) / m.swing)) : 1;
+  pose(moving, m.h, m.a0 + m.turn * u, m.side, 2, Math.sin(Math.PI * u) * 0.35 * Math.abs(m.turn));
+}
+
+let anim = null;
+const PAUSE = 0.06;
+function step() {
+  const top = stack[stack.length - 1];
+  if (top.opts.length) {
+    const n = top.opts.shift();
+    n.ks.forEach(k => occ.add(k));
+    stack.push({ b: n, opts: options(n) });
+    const i = stack.length - 1, m = motion(n);
+    moving.material.color.copy(hue(i)).multiplyScalar(1.25);
+    anim = { dir: 1, i, m, t: 0, dur: m.ext + m.swing + PAUSE };
+  } else {
+    if (stack.length === 1) { top.opts = options(top.b); return; }
+    stack.pop();
+    top.b.ks.forEach(k => occ.delete(k));
+    const i = stack.length, m = motion(top.b);
+    bricks.count = i - offset;
+    moving.material.color.copy(hue(i)).lerp(RED, 0.75);
+    anim = { dir: -1, i, m, t: 0, dur: (m.ext + m.swing) / 1.8 + PAUSE };
+  }
+  moving.visible = true;
+}
+
+const focus = new THREE.Vector3(1, 0, -0.5), want = new THREE.Vector3();
+let az = 0.6;
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (!anim) step();
+  if (anim) {
+    anim.t += dt;
+    const m = anim.m, span = m.ext + m.swing;
+    if (anim.dir > 0) poseAt(m, Math.min(anim.t, span));
+    else poseAt(m, Math.max(0, span - anim.t * 1.8));
+    if (anim.t >= anim.dur) {
+      if (anim.dir > 0) addInstance(anim.i);
+      moving.visible = false;
+      anim = null;
+    }
+  }
+  want.copy(moving.visible ? moving.position : focus).setY(0);
+  focus.lerp(want, 1 - Math.exp(-dt * 3));
+  az += dt * 0.03;
+  camera.position.set(focus.x + Math.sin(az) * 14, 24, focus.z + Math.cos(az) * 14);
+  camera.lookAt(focus);
+  sun.position.set(focus.x - 14, 20, focus.z + 10);
+  sun.target.position.copy(focus);
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
