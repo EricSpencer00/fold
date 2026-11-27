@@ -42,10 +42,10 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 
 // ---- search ----
 // A chain of Lx1 tiles. Tile b covers h + [0,L]d + [0,1]s (h hinge vertex, d length axis,
-// s width axis). The next tile hinges on a far corner of the last one, rises, and topples
-// onto its spot. corner 'any': either far corner, any direction, tightest fit first.
+// s width axis). The next tile hinges on a far corner of the last one, slides out straight,
+// and swings about the hinge onto its spot. corner 'any': either far corner, any direction, tightest fit first.
 // corner 'same': always the same far corner, right turns only, most-turned first.
-// clipping off: the flat spot the tile rises from must be empty too.
+// clipping off: the straight spot the tile slides into must be empty too.
 const cfg = { corner: 'any', clip: true, L: 2 };
 const K = (x, y) => x + ',' + y;
 const rot = (x, y, q) => q === 0 ? [x, y] : q === 1 ? [-y, x] : q === 2 ? [-x, -y] : [y, -x];
@@ -147,11 +147,11 @@ const H = 0.32, CAP = 40000;
 const mat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.05 });
 let geo, bricks;
 
-// a tile is posed by three nested transforms: pivot at the hinge (yaw), hinge edge (tilt), body
+// a tile is posed by a pivot at the hinge (yaw, lift) holding the body
 function rig(material) {
-  const pivot = new THREE.Object3D(), edge = new THREE.Object3D(), body = new THREE.Mesh(undefined, material);
-  pivot.add(edge); edge.add(body);
-  return { pivot, edge, body };
+  const pivot = new THREE.Object3D(), body = new THREE.Mesh(undefined, material);
+  pivot.add(body);
+  return { pivot, body };
 }
 const ghost = rig(), live = rig(new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.05 }));
 live.body.castShadow = true;
@@ -159,12 +159,11 @@ live.pivot.visible = false;
 scene.add(live.pivot);
 
 // grid (x, y) -> world (x, 0, -y). side +1: tile lies left of its length axis
-function pose(r, h, yaw, side, tilt) {
-  r.pivot.position.set(h[0], 0, -h[1]);
+function pose(r, h, yaw, side, len = cfg.L, lift = 0) {
+  r.pivot.position.set(h[0], lift, -h[1]);
   r.pivot.rotation.set(0, yaw, 0);
-  r.edge.position.set(0, H, 0); // pivot on the top edge so an upright tile stands on its own spot
-  r.edge.rotation.set(0, 0, tilt);
-  r.body.position.set(cfg.L / 2, -H / 2, -0.5 * side);
+  r.body.position.set(len / 2, H / 2, -0.5 * side);
+  r.body.scale.set(Math.max(len / cfg.L, 1e-3), 1, 1);
 }
 const sideOf = (d, s) => Math.sign(d[0] * s[1] - d[1] * s[0]);
 const hue = i => new THREE.Color().setHSL((0.58 + i * 0.0021) % 1, 0.55, 0.56);
@@ -173,7 +172,7 @@ const RED = new THREE.Color(0xff4f45);
 let offset = 0; // stack index of instance 0
 function setInstance(i) {
   const b = stack[i].b;
-  pose(ghost, [b.hx, b.hy], Math.atan2(b.dy, b.dx), sideOf([b.dx, b.dy], [b.sx, b.sy]), 0);
+  pose(ghost, [b.hx, b.hy], Math.atan2(b.dy, b.dx), sideOf([b.dx, b.dy], [b.sx, b.sy]));
   ghost.pivot.updateMatrixWorld(true);
   bricks.setMatrixAt(i - offset, ghost.body.matrixWorld);
   bricks.setColorAt(i - offset, hue(i));
@@ -186,19 +185,19 @@ function addInstance(i) {
   bricks.instanceColor.needsUpdate = true;
 }
 
-// tile n rises off its flat spot on a decelerating arc, turns upright on the hinge,
-// then topples like a tree: slow at the top, fast at the bottom
+// tile n slides straight out of the last one, then swings about the hinge on a thrown arc:
+// up fast, slow over the top, fast coming down
 function motion(n) {
-  const side = sideOf(n.d0, n.s0);
+  const side = sideOf(n.d0, n.s0), q = n.q === 3 ? 1 : n.q;
   const turn = n.q === 1 ? Math.PI / 2 : n.q === 3 ? -Math.PI / 2 : n.q === 2 ? -side * Math.PI : 0;
-  return { h: [n.hx, n.hy], a0: Math.atan2(n.d0[1], n.d0[0]), side, turn, rise: 0.34, spin: 0.16 * Math.abs(turn) / (Math.PI / 2), fall: 0.46 };
+  return { h: [n.hx, n.hy], a0: Math.atan2(n.d0[1], n.d0[0]), side, turn, ext: 0.16, swing: q ? 0.16 + 0.14 * q : 0, peak: 0.5 * q };
 }
-const UP = Math.PI / 2, ease = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+const ease = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+const arc = u => u + 0.7 * Math.sin(2 * Math.PI * u) / (2 * Math.PI); // speed 1.7 at the ends, 0.3 at the top
 function poseAt(m, t) {
-  if (t < m.rise) return pose(live, m.h, m.a0, m.side, UP * (1 - (1 - t / m.rise) ** 2));
-  t -= m.rise;
-  if (t < m.spin) return pose(live, m.h, m.a0 + m.turn * ease(t / m.spin), m.side, UP);
-  pose(live, m.h, m.a0 + m.turn, m.side, UP * (1 - Math.min(1, (t - m.spin) / m.fall) ** 2.6));
+  if (t < m.ext) return pose(live, m.h, m.a0, m.side, cfg.L * ease(t / m.ext));
+  const p = m.swing ? arc(Math.min(1, (t - m.ext) / m.swing)) : 1;
+  pose(live, m.h, m.a0 + m.turn * p, m.side, cfg.L, 4 * p * (1 - p) * m.peak);
 }
 
 let anim, unwind;
@@ -239,7 +238,7 @@ function step() {
     live.body.material.color.copy(hue(i)).lerp(RED, 0.75);
     anim = { dir: -1, i, m, t: 0, speed: 1.8 * Math.min(1 + unwind++ / 3, 8) };
   }
-  anim.span = anim.m.rise + anim.m.spin + anim.m.fall;
+  anim.span = anim.m.ext + anim.m.swing;
   anim.dur = anim.span / anim.speed + 0.06;
   live.pivot.visible = true;
 }
