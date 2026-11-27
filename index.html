@@ -31,7 +31,8 @@ hr{border:0;border-top:1px solid rgba(255,255,255,.08);margin:0}
 <div id="panel">
   <div class="row">corner<div class="seg" id="corner"><button data-v="any">any</button><button data-v="same">same</button></div></div>
   <div class="row">clipping<input type="checkbox" class="switch" id="clip"></div>
-  <div class="row">size<input type="range" id="size" min="2" max="5" step="1"></div>
+  <div class="row">length<input type="range" id="len" min="1" max="6" step="1"></div>
+  <div class="row">width<input type="range" id="wid" min="1" max="6" step="1"></div>
   <hr>
   <a href="https://github.com/EricSpencer00/fold"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>source</a>
   <a href="https://ericspencer.us">ericspencer.us</a>
@@ -41,35 +42,42 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 // ---- search ----
-// A chain of Lx1 tiles. Tile b covers h + [0,L]d + [0,1]s (h hinge vertex, d length axis,
+// A chain of LxW tiles. Tile b covers h + [0,L]d + [0,W]s (h hinge vertex, d length axis,
 // s width axis). The next tile hinges on a far corner of the last one, slides out straight,
 // and swings about the hinge onto its spot. corner 'any': either far corner, any direction, tightest fit first.
 // corner 'same': always the same far corner, right turns only, most-turned first.
 // clipping off: the straight spot the tile slides into must be empty too.
-const cfg = { corner: 'any', clip: true, L: 2 };
+const cfg = { corner: 'any', clip: true, L: 2, W: 1 };
 const K = (x, y) => x + ',' + y;
 const rot = (x, y, q) => q === 0 ? [x, y] : q === 1 ? [-y, x] : q === 2 ? [-x, -y] : [y, -x];
-const REACH = 150;
+// reach cap: 75 tiles' worth of cells
 let occ, stack;
 
 function cellsOf(b) {
   const out = [];
-  for (let i = 0; i < cfg.L; i++) out.push(K(Math.floor(b.hx + (i + .5) * b.dx + .5 * b.sx), Math.floor(b.hy + (i + .5) * b.dy + .5 * b.sy)));
+  for (let i = 0; i < cfg.L; i++) for (let j = 0; j < cfg.W; j++)
+    out.push(K(Math.floor(b.hx + (i + .5) * b.dx + (j + .5) * b.sx), Math.floor(b.hy + (i + .5) * b.dy + (j + .5) * b.sy)));
   return out;
 }
+// tile footprint as [x0, y0, x1, y1]
+function rect(b) {
+  const x = b.hx + cfg.L * b.dx + cfg.W * b.sx, y = b.hy + cfg.L * b.dy + cfg.W * b.sy;
+  return [Math.min(b.hx, x), Math.min(b.hy, y), Math.max(b.hx, x), Math.max(b.hy, y)];
+}
+const overlap = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 
 function next(b) {
   const fx = b.hx + cfg.L * b.dx, fy = b.hy + cfg.L * b.dy, out = [], seen = new Set();
-  const hinges = cfg.corner === 'same' ? [[fx, fy, b.sx, b.sy]] : [[fx, fy, b.sx, b.sy], [fx + b.sx, fy + b.sy, -b.sx, -b.sy]];
+  const hinges = cfg.corner === 'same' ? [[fx, fy, b.sx, b.sy]] : [[fx, fy, b.sx, b.sy], [fx + cfg.W * b.sx, fy + cfg.W * b.sy, -b.sx, -b.sy]];
   for (const [hx, hy, sx0, sy0] of hinges) {
     const flat = { hx, hy, dx: b.dx, dy: b.dy, sx: sx0, sy: sy0 };
     if (!cfg.clip && cellsOf(flat).some(k => occ.has(k))) continue;
     for (const q of cfg.corner === 'same' ? [2, 3, 0] : [0, 1, 2, 3]) {
       const [dx, dy] = rot(b.dx, b.dy, q), [sx, sy] = rot(sx0, sy0, q);
       const n = { hx, hy, dx, dy, sx, sy, q, d0: [b.dx, b.dy], s0: [sx0, sy0] };
-      n.ks = cellsOf(n);
+      n.ks = cellsOf(n); n.r = rect(n);
       if (n.ks.some(k => occ.has(k))) continue;
-      const id = n.ks.slice().sort().join('|');
+      const id = n.r.join();
       if (seen.has(id)) continue;
       seen.add(id); out.push(n);
     }
@@ -79,12 +87,12 @@ function next(b) {
 
 // cells the chain could still reach from b, capped; small means b walled itself in
 function reach(b) {
-  const key = n => n.ks.slice().sort().join('|') + '>' + n.dx + n.dy + n.sx + n.sy;
+  const key = n => [n.hx, n.hy, n.dx, n.dy, n.sx, n.sy].join();
   const seen = new Set([key(b)]), cells = new Set(), queue = [b];
-  while (queue.length && cells.size < REACH) {
+  while (queue.length && cells.size < 75 * cfg.L * cfg.W) {
     const x = queue.shift();
     for (const n of next(x)) {
-      if (n.ks.some(k => b.ks.includes(k) || (x.p && x.p.ks.includes(k)))) continue;
+      if (overlap(n.r, b.r) || (x.p && overlap(n.r, x.p.r))) continue;
       const k = key(n);
       if (seen.has(k)) continue;
       seen.add(k); n.p = x; n.ks.forEach(c => cells.add(c)); queue.push(n);
@@ -109,7 +117,7 @@ function options(b) {
       }
     }
     n.ks.forEach(k => occ.delete(k));
-    if (r > 0 && r < REACH) continue;
+    if (r > 0 && r < 75 * cfg.L * cfg.W) continue;
     n.score = n.q === 0 ? -9 : touch + Math.random();
     out.push(n);
   }
@@ -162,7 +170,7 @@ scene.add(live.pivot);
 function pose(r, h, yaw, side, len = cfg.L, lift = 0) {
   r.pivot.position.set(h[0], lift, -h[1]);
   r.pivot.rotation.set(0, yaw, 0);
-  r.body.position.set(len / 2, H / 2, -0.5 * side);
+  r.body.position.set(len / 2, H / 2, -cfg.W / 2 * side);
   r.body.scale.set(Math.max(len / cfg.L, 1e-3), 1, 1);
 }
 const sideOf = (d, s) => Math.sign(d[0] * s[1] - d[1] * s[0]);
@@ -185,12 +193,12 @@ function addInstance(i) {
   bricks.instanceColor.needsUpdate = true;
 }
 
-// tile n slides straight out of the last one, then swings about the hinge on a thrown arc:
-// up fast, slow over the top, fast coming down
+// tile n slides straight out of the last one, then swings about the hinge with thrown-arc
+// timing: up fast, slow over the top, fast coming down
 function motion(n) {
   const side = sideOf(n.d0, n.s0), q = n.q === 3 ? 1 : n.q;
   const turn = n.q === 1 ? Math.PI / 2 : n.q === 3 ? -Math.PI / 2 : n.q === 2 ? -side * Math.PI : 0;
-  return { h: [n.hx, n.hy], a0: Math.atan2(n.d0[1], n.d0[0]), side, turn, ext: 0.16, swing: q ? 0.16 + 0.14 * q : 0, peak: 0.5 * q };
+  return { h: [n.hx, n.hy], a0: Math.atan2(n.d0[1], n.d0[0]), side, turn, ext: 0.16, swing: q ? 0.16 + 0.14 * q : 0, peak: 0.5 * q * Math.sqrt(cfg.L * cfg.W / 2) };
 }
 const ease = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
 const arc = u => u + 0.7 * Math.sin(2 * Math.PI * u) / (2 * Math.PI); // speed 1.7 at the ends, 0.3 at the top
@@ -200,15 +208,15 @@ function poseAt(m, t) {
   pose(live, m.h, m.a0 + m.turn * p, m.side, cfg.L, 4 * p * (1 - p) * m.peak);
 }
 
-let anim, unwind;
+let anim, unwind, zoom;
 const focus = new THREE.Vector3(), want = new THREE.Vector3();
 function reset() {
   occ = new Set();
   const root = { hx: 0, hy: 0, dx: 1, dy: 0, sx: 0, sy: 1, q: 0 };
-  root.ks = cellsOf(root); root.ks.forEach(k => occ.add(k));
+  root.ks = cellsOf(root); root.r = rect(root); root.ks.forEach(k => occ.add(k));
   stack = [{ b: root, opts: options(root) }];
   if (bricks) { scene.remove(bricks); bricks.dispose(); geo.dispose(); }
-  geo = new RoundedBoxGeometry(cfg.L - 0.12, H, 0.88, 2, 0.07);
+  geo = new RoundedBoxGeometry(cfg.L - 0.12, H, cfg.W - 0.12, 2, 0.07);
   bricks = new THREE.InstancedMesh(geo, mat, CAP);
   bricks.castShadow = bricks.receiveShadow = true;
   bricks.frustumCulled = false;
@@ -216,7 +224,12 @@ function reset() {
   ghost.body.geometry = live.body.geometry = geo;
   offset = 0; addInstance(0);
   anim = null; unwind = 0; live.pivot.visible = false;
-  focus.set(cfg.L / 2, 0, -0.5); want.copy(focus);
+  focus.set(cfg.L / 2, 0, -cfg.W / 2); want.copy(focus);
+  zoom = Math.sqrt(cfg.L * cfg.W / 2);
+  scene.fog.near = 30 * zoom; scene.fog.far = 90 * zoom;
+  camera.far = 250 * zoom; camera.updateProjectionMatrix();
+  Object.assign(sun.shadow.camera, { left: -30 * zoom, right: 30 * zoom, top: 30 * zoom, bottom: -30 * zoom, far: 80 * zoom });
+  sun.shadow.camera.updateProjectionMatrix();
 }
 
 function step() {
@@ -256,14 +269,15 @@ menu.onclick = () => body.classList.toggle('open');
 renderer.domElement.addEventListener('pointerdown', () => body.classList.remove('open'));
 addEventListener('keydown', e => e.key === 'Escape' && body.classList.remove('open'));
 
-const seg = [...document.querySelectorAll('#corner button')], clip = document.getElementById('clip'), size = document.getElementById('size');
+const seg = [...document.querySelectorAll('#corner button')], clip = document.getElementById('clip'), len = document.getElementById('len'), wid = document.getElementById('wid');
 function sync() {
   seg.forEach(b => b.classList.toggle('on', b.dataset.v === cfg.corner));
-  clip.checked = cfg.clip; size.value = cfg.L;
+  clip.checked = cfg.clip; len.value = cfg.L; wid.value = cfg.W;
 }
 seg.forEach(b => b.onclick = () => { cfg.corner = b.dataset.v; sync(); reset(); });
 clip.onchange = () => { cfg.clip = clip.checked; reset(); };
-size.oninput = () => { cfg.L = +size.value; reset(); };
+len.oninput = () => { cfg.L = +len.value; reset(); };
+wid.oninput = () => { cfg.W = +wid.value; reset(); };
 sync();
 
 // ---- loop ----
@@ -292,10 +306,9 @@ renderer.setAnimationLoop(() => {
   if (live.pivot.visible) want.copy(live.pivot.position);
   focus.lerp(want, 1 - Math.exp(-dt * 3));
   az += dt * 0.03;
-  const zoom = 1 + (cfg.L - 2) * 0.35;
   camera.position.set(focus.x + Math.sin(az) * 18 * zoom, 18 * zoom, focus.z + Math.cos(az) * 18 * zoom);
   camera.lookAt(focus);
-  sun.position.set(focus.x - 14, 20, focus.z + 10);
+  sun.position.set(focus.x - 14 * zoom, 20 * zoom, focus.z + 10 * zoom);
   sun.target.position.copy(focus);
   renderer.render(scene, camera);
 });
