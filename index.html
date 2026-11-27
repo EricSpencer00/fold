@@ -4,52 +4,118 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>fold</title>
-<style>html,body{margin:0;height:100%;overflow:hidden;background:#0d0e12}canvas{display:block}</style>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#0d0e12;font:12px/1 ui-sans-serif,system-ui,sans-serif;color:#c9cdd8}
+canvas{display:block}
+#menu{position:fixed;top:14px;right:14px;width:36px;height:36px;padding:11px 9px;border:0;border-radius:8px;background:rgba(255,255,255,.06);cursor:pointer;display:flex;flex-direction:column;justify-content:space-between;opacity:0;pointer-events:none;transition:opacity .4s}
+#menu span{display:block;height:2px;border-radius:1px;background:#c9cdd8}
+body.awake #menu,body.open #menu{opacity:1;pointer-events:auto}
+#panel{position:fixed;top:58px;right:14px;width:200px;padding:14px;border-radius:10px;box-sizing:border-box;background:rgba(20,22,28,.88);backdrop-filter:blur(8px);display:grid;gap:12px;opacity:0;transform:translateY(-6px);pointer-events:none;transition:opacity .25s,transform .25s}
+body.open #panel{opacity:1;transform:none;pointer-events:auto}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.seg{display:flex;border-radius:6px;overflow:hidden;background:rgba(255,255,255,.07)}
+.seg button{border:0;padding:5px 9px;background:none;color:inherit;font:inherit;cursor:pointer}
+.seg button.on{background:#8ea2d8;color:#0d0e12}
+input[type=range]{width:96px;margin:0;accent-color:#8ea2d8}
+.switch{appearance:none;width:30px;height:17px;border-radius:9px;background:rgba(255,255,255,.12);position:relative;cursor:pointer;margin:0;transition:background .2s}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#c9cdd8;transition:transform .2s}
+.switch:checked{background:#8ea2d8}.switch:checked::after{transform:translateX(13px)}
+hr{border:0;border-top:1px solid rgba(255,255,255,.08);margin:0}
+#panel a{color:inherit;text-decoration:none;display:flex;align-items:center;gap:8px;opacity:.75}
+#panel a:hover{opacity:1}
+</style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 </head>
 <body>
+<button id="menu" aria-label="menu"><span></span><span></span><span></span></button>
+<div id="panel">
+  <div class="row">corner<div class="seg" id="corner"><button data-v="any">any</button><button data-v="same">same</button></div></div>
+  <div class="row">clipping<input type="checkbox" class="switch" id="clip"></div>
+  <div class="row">size<input type="range" id="size" min="2" max="5" step="1"></div>
+  <hr>
+  <a href="https://github.com/EricSpencer00/fold"><svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>source</a>
+  <a href="https://ericspencer.us">ericspencer.us</a>
+</div>
 <script type="module">
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
-// ---- search: a chain of 2x1 bricks. Each brick lies left of its length axis d and
-// hinges on the right corner of the last brick's far end. A new brick extends straight,
-// then swings right as far as it can without passing through a brick.
-// Children, in DFS order: collapse (180), quarter turn (90), straight (0).
-const occ = new Set(), K = (x, y) => x + ',' + y;
+// ---- search ----
+// A chain of Lx1 tiles. Tile b covers h + [0,L]d + [0,1]s (h hinge vertex, d length axis,
+// s width axis). The next tile hinges on a far corner of the last one, rises, and topples
+// onto its spot. corner 'any': either far corner, any direction, tightest fit first.
+// corner 'same': always the same far corner, right turns only, most-turned first.
+// clipping off: the flat spot the tile rises from must be empty too.
+const cfg = { corner: 'any', clip: true, L: 2 };
+const K = (x, y) => x + ',' + y;
+const rot = (x, y, q) => q === 0 ? [x, y] : q === 1 ? [-y, x] : q === 2 ? [-x, -y] : [y, -x];
+const REACH = 150;
+let occ, stack;
 
-// cells, in brick-local units, swept by a brick turning right from 0 to th
-function sweep(th) {
-  const out = new Set(), e = 0.03;
-  for (let k = 0; k <= 90; k++) {
-    const p = th * k / 90, c = Math.cos(p), s = Math.sin(p);
-    for (let i = 0; i <= 20; i++) for (let j = 0; j <= 10; j++) {
-      const a = e + (2 - 2 * e) * i / 20, b = e + (1 - 2 * e) * j / 10;
-      out.add(K(Math.floor(a * c + b * s), Math.floor(-a * s + b * c)));
-    }
-  }
-  return [...out].map(k => k.split(',').map(Number));
+function cellsOf(b) {
+  const out = [];
+  for (let i = 0; i < cfg.L; i++) out.push(K(Math.floor(b.hx + (i + .5) * b.dx + .5 * b.sx), Math.floor(b.hy + (i + .5) * b.dy + .5 * b.sy)));
+  return out;
 }
-const SWEEP = [0, Math.PI / 2, Math.PI].map(sweep);
-const toCell = (b, [i, j]) => K(Math.floor(b.hx + (i + .5) * b.dx + (j + .5) * b.sx), Math.floor(b.hy + (i + .5) * b.dy + (j + .5) * b.sy));
-const cellsOf = b => [[0, 0], [1, 0]].map(c => toCell(b, c));
 
-function options(b) {
-  const straight = { hx: b.hx + 2 * b.dx, hy: b.hy + 2 * b.dy, dx: b.dx, dy: b.dy, sx: b.sx, sy: b.sy }, out = [];
-  for (const t of [2, 1, 0]) {
-    if (SWEEP[t].some(c => occ.has(toCell(straight, c)))) continue;
-    let [dx, dy] = [b.dx, b.dy];
-    for (let i = 0; i < t; i++) [dx, dy] = [dy, -dx];
-    const n = { hx: straight.hx, hy: straight.hy, dx, dy, sx: -dy, sy: dx, t, d0: [b.dx, b.dy] };
-    n.ks = cellsOf(n);
-    out.push(n);
+function next(b) {
+  const fx = b.hx + cfg.L * b.dx, fy = b.hy + cfg.L * b.dy, out = [], seen = new Set();
+  const hinges = cfg.corner === 'same' ? [[fx, fy, b.sx, b.sy]] : [[fx, fy, b.sx, b.sy], [fx + b.sx, fy + b.sy, -b.sx, -b.sy]];
+  for (const [hx, hy, sx0, sy0] of hinges) {
+    const flat = { hx, hy, dx: b.dx, dy: b.dy, sx: sx0, sy: sy0 };
+    if (!cfg.clip && cellsOf(flat).some(k => occ.has(k))) continue;
+    for (const q of cfg.corner === 'same' ? [2, 3, 0] : [0, 1, 2, 3]) {
+      const [dx, dy] = rot(b.dx, b.dy, q), [sx, sy] = rot(sx0, sy0, q);
+      const n = { hx, hy, dx, dy, sx, sy, q, d0: [b.dx, b.dy], s0: [sx0, sy0] };
+      n.ks = cellsOf(n);
+      if (n.ks.some(k => occ.has(k))) continue;
+      const id = n.ks.slice().sort().join('|');
+      if (seen.has(id)) continue;
+      seen.add(id); out.push(n);
+    }
   }
   return out;
 }
 
-const root = { hx: 0, hy: 0, dx: 1, dy: 0, sx: 0, sy: 1 };
-root.ks = cellsOf(root); root.ks.forEach(k => occ.add(k));
-const stack = [{ b: root, opts: options(root) }];
+// cells the chain could still reach from b, capped; small means b walled itself in
+function reach(b) {
+  const key = n => n.ks.slice().sort().join('|') + '>' + n.dx + n.dy + n.sx + n.sy;
+  const seen = new Set([key(b)]), cells = new Set(), queue = [b];
+  while (queue.length && cells.size < REACH) {
+    const x = queue.shift();
+    for (const n of next(x)) {
+      if (n.ks.some(k => b.ks.includes(k) || (x.p && x.p.ks.includes(k)))) continue;
+      const k = key(n);
+      if (seen.has(k)) continue;
+      seen.add(k); n.p = x; n.ks.forEach(c => cells.add(c)); queue.push(n);
+    }
+  }
+  return cells.size;
+}
+
+// children in DFS order
+function options(b) {
+  if (cfg.corner === 'same') return next(b);
+  const out = [];
+  for (const n of next(b)) {
+    n.ks.forEach(k => occ.add(k));
+    const r = reach(n);
+    let touch = 0;
+    for (const k of n.ks) {
+      const [x, y] = k.split(',').map(Number);
+      for (const [ex, ey] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const kk = K(x + ex, y + ey);
+        if (occ.has(kk) && !n.ks.includes(kk)) touch++;
+      }
+    }
+    n.ks.forEach(k => occ.delete(k));
+    if (r > 0 && r < REACH) continue;
+    n.score = n.q === 0 ? -9 : touch + Math.random();
+    out.push(n);
+  }
+  return out.sort((a, b) => b.score - a.score);
+}
+// ---- end search ----
 
 // ---- scene ----
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -57,12 +123,12 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-document.body.appendChild(renderer.domElement);
+document.body.prepend(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0d0e12);
-scene.fog = new THREE.Fog(0x0d0e12, 30, 70);
-const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 200);
+scene.fog = new THREE.Fog(0x0d0e12, 30, 90);
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 250);
 
 scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x1a1410, 1.1));
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
@@ -72,45 +138,44 @@ Object.assign(sun.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, n
 sun.shadow.bias = -0.0005;
 scene.add(sun, sun.target);
 
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.ShadowMaterial({ opacity: 0.45 }));
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), new THREE.ShadowMaterial({ opacity: 0.45 }));
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
 scene.add(ground);
 
-const H = 0.32;
-const geo = new RoundedBoxGeometry(1.88, H, 0.88, 2, 0.07);
+const H = 0.32, CAP = 40000;
 const mat = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.05 });
-const CAP = 40000;
-const bricks = new THREE.InstancedMesh(geo, mat, CAP);
-bricks.castShadow = bricks.receiveShadow = true;
-bricks.count = 0;
-bricks.frustumCulled = false;
-scene.add(bricks);
-const moving = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.05 }));
-moving.castShadow = true;
-moving.visible = false;
-scene.add(moving);
+let geo, bricks;
 
+// a tile is posed by three nested transforms: pivot at the hinge (yaw), hinge edge (tilt), body
+function rig(material) {
+  const pivot = new THREE.Object3D(), edge = new THREE.Object3D(), body = new THREE.Mesh(undefined, material);
+  pivot.add(edge); edge.add(body);
+  return { pivot, edge, body };
+}
+const ghost = rig(), live = rig(new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.05 }));
+live.body.castShadow = true;
+live.pivot.visible = false;
+scene.add(live.pivot);
+
+// grid (x, y) -> world (x, 0, -y). side +1: tile lies left of its length axis
+function pose(r, h, yaw, side, tilt) {
+  r.pivot.position.set(h[0], 0, -h[1]);
+  r.pivot.rotation.set(0, yaw, 0);
+  r.edge.position.set(0, H, 0); // pivot on the top edge so an upright tile stands on its own spot
+  r.edge.rotation.set(0, 0, tilt);
+  r.body.position.set(cfg.L / 2, -H / 2, -0.5 * side);
+}
+const sideOf = (d, s) => Math.sign(d[0] * s[1] - d[1] * s[0]);
 const hue = i => new THREE.Color().setHSL((0.58 + i * 0.0021) % 1, 0.55, 0.56);
 const RED = new THREE.Color(0xff4f45);
-const tmp = new THREE.Object3D();
-
-// grid (x, y) -> world (x, 0, -y); pose a brick of length len hinged at h along angle a, lying toward a + side
-function pose(obj, h, a, side, len, lift) {
-  const dx = Math.cos(a), dy = Math.sin(a), sx = Math.cos(a + side), sy = Math.sin(a + side);
-  const cx = h[0] + dx * len / 2 + sx * 0.5, cy = h[1] + dy * len / 2 + sy * 0.5;
-  obj.position.set(cx, H / 2 + lift, -cy);
-  obj.rotation.set(0, a, 0);
-  obj.scale.set(Math.max(len / 2, 1e-3), 1, 1);
-}
-const angleOf = (x, y) => Math.atan2(y, x);
 
 let offset = 0; // stack index of instance 0
 function setInstance(i) {
   const b = stack[i].b;
-  pose(tmp, [b.hx, b.hy], angleOf(b.dx, b.dy), Math.PI / 2, 2, 0);
-  tmp.updateMatrix();
-  bricks.setMatrixAt(i - offset, tmp.matrix);
+  pose(ghost, [b.hx, b.hy], Math.atan2(b.dy, b.dx), sideOf([b.dx, b.dy], [b.sx, b.sy]), 0);
+  ghost.pivot.updateMatrixWorld(true);
+  bricks.setMatrixAt(i - offset, ghost.body.matrixWorld);
   bricks.setColorAt(i - offset, hue(i));
 }
 function addInstance(i) {
@@ -120,22 +185,41 @@ function addInstance(i) {
   bricks.instanceMatrix.needsUpdate = true;
   bricks.instanceColor.needsUpdate = true;
 }
-addInstance(0);
 
-// motion of brick n: extend straight off the last brick, then swing about the hinge
+// tile n rises off its flat spot on a decelerating arc, turns upright on the hinge,
+// then topples like a tree: slow at the top, fast at the bottom
 function motion(n) {
-  const turn = -n.t * Math.PI / 2;
-  return { h: [n.hx, n.hy], a0: angleOf(n.d0[0], n.d0[1]), side: Math.PI / 2, turn, ext: 0.16, swing: n.t ? 0.14 + 0.13 * n.t : 0 };
+  const side = sideOf(n.d0, n.s0);
+  const turn = n.q === 1 ? Math.PI / 2 : n.q === 3 ? -Math.PI / 2 : n.q === 2 ? -side * Math.PI : 0;
+  return { h: [n.hx, n.hy], a0: Math.atan2(n.d0[1], n.d0[0]), side, turn, rise: 0.34, spin: 0.16 * Math.abs(turn) / (Math.PI / 2), fall: 0.46 };
 }
-const ease = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
-function poseAt(m, t) { // t in seconds from the start of the forward motion
-  if (t < m.ext) return pose(moving, m.h, m.a0, m.side, 2 * ease(t / m.ext), 0);
-  const u = m.swing ? ease(Math.min(1, (t - m.ext) / m.swing)) : 1;
-  pose(moving, m.h, m.a0 + m.turn * u, m.side, 2, Math.sin(Math.PI * u) * 0.35 * Math.abs(m.turn));
+const UP = Math.PI / 2, ease = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+function poseAt(m, t) {
+  if (t < m.rise) return pose(live, m.h, m.a0, m.side, UP * (1 - (1 - t / m.rise) ** 2));
+  t -= m.rise;
+  if (t < m.spin) return pose(live, m.h, m.a0 + m.turn * ease(t / m.spin), m.side, UP);
+  pose(live, m.h, m.a0 + m.turn, m.side, UP * (1 - Math.min(1, (t - m.spin) / m.fall) ** 2.6));
 }
 
-let anim = null, unwind = 0;
-const PAUSE = 0.06;
+let anim, unwind;
+const focus = new THREE.Vector3(), want = new THREE.Vector3();
+function reset() {
+  occ = new Set();
+  const root = { hx: 0, hy: 0, dx: 1, dy: 0, sx: 0, sy: 1, q: 0 };
+  root.ks = cellsOf(root); root.ks.forEach(k => occ.add(k));
+  stack = [{ b: root, opts: options(root) }];
+  if (bricks) { scene.remove(bricks); bricks.dispose(); geo.dispose(); }
+  geo = new RoundedBoxGeometry(cfg.L - 0.12, H, 0.88, 2, 0.07);
+  bricks = new THREE.InstancedMesh(geo, mat, CAP);
+  bricks.castShadow = bricks.receiveShadow = true;
+  bricks.frustumCulled = false;
+  scene.add(bricks);
+  ghost.body.geometry = live.body.geometry = geo;
+  offset = 0; addInstance(0);
+  anim = null; unwind = 0; live.pivot.visible = false;
+  focus.set(cfg.L / 2, 0, -0.5); want.copy(focus);
+}
+
 function step() {
   const top = stack[stack.length - 1];
   if (top.opts.length) {
@@ -144,22 +228,46 @@ function step() {
     stack.push({ b: n, opts: options(n) });
     unwind = 0;
     const i = stack.length - 1, m = motion(n);
-    moving.material.color.copy(hue(i)).multiplyScalar(1.25);
-    anim = { dir: 1, i, m, t: 0, dur: m.ext + m.swing + PAUSE };
+    live.body.material.color.copy(hue(i)).multiplyScalar(1.25);
+    anim = { dir: 1, i, m, t: 0, speed: 1 };
   } else {
-    if (stack.length === 1) { top.opts = options(top.b); return; }
+    if (stack.length === 1) return reset();
     stack.pop();
     top.b.ks.forEach(k => occ.delete(k));
     const i = stack.length, m = motion(top.b);
     bricks.count = i - offset;
-    moving.material.color.copy(hue(i)).lerp(RED, 0.75);
-    const speed = 1.8 * Math.min(1 + unwind++ / 3, 8);
-    anim = { dir: -1, i, m, t: 0, speed, dur: (m.ext + m.swing) / speed + PAUSE / 2 };
+    live.body.material.color.copy(hue(i)).lerp(RED, 0.75);
+    anim = { dir: -1, i, m, t: 0, speed: 1.8 * Math.min(1 + unwind++ / 3, 8) };
   }
-  moving.visible = true;
+  anim.span = anim.m.rise + anim.m.spin + anim.m.fall;
+  anim.dur = anim.span / anim.speed + 0.06;
+  live.pivot.visible = true;
 }
 
-const focus = new THREE.Vector3(1, 0, -0.5), want = new THREE.Vector3();
+// ---- menu ----
+const body = document.body, menu = document.getElementById('menu');
+let idle;
+function wake() {
+  body.classList.add('awake');
+  clearTimeout(idle);
+  idle = setTimeout(() => body.classList.remove('awake'), 2500);
+}
+for (const e of ['pointermove', 'pointerdown', 'wheel', 'keydown', 'touchstart']) addEventListener(e, wake, { passive: true });
+menu.onclick = () => body.classList.toggle('open');
+renderer.domElement.addEventListener('pointerdown', () => body.classList.remove('open'));
+addEventListener('keydown', e => e.key === 'Escape' && body.classList.remove('open'));
+
+const seg = [...document.querySelectorAll('#corner button')], clip = document.getElementById('clip'), size = document.getElementById('size');
+function sync() {
+  seg.forEach(b => b.classList.toggle('on', b.dataset.v === cfg.corner));
+  clip.checked = cfg.clip; size.value = cfg.L;
+}
+seg.forEach(b => b.onclick = () => { cfg.corner = b.dataset.v; sync(); reset(); });
+clip.onchange = () => { cfg.clip = clip.checked; reset(); };
+size.oninput = () => { cfg.L = +size.value; reset(); };
+sync();
+
+// ---- loop ----
 let az = 0.6;
 function resize() {
   renderer.setSize(innerWidth, innerHeight);
@@ -167,6 +275,7 @@ function resize() {
   camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize); resize();
+reset();
 
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
@@ -174,19 +283,18 @@ renderer.setAnimationLoop(() => {
   if (!anim) step();
   if (anim) {
     anim.t += dt;
-    const m = anim.m, span = m.ext + m.swing;
-    if (anim.dir > 0) poseAt(m, Math.min(anim.t, span));
-    else poseAt(m, Math.max(0, span - anim.t * anim.speed));
+    poseAt(anim.m, anim.dir > 0 ? Math.min(anim.t, anim.span) : Math.max(0, anim.span - anim.t * anim.speed));
     if (anim.t >= anim.dur) {
       if (anim.dir > 0) addInstance(anim.i);
-      moving.visible = false;
+      live.pivot.visible = false;
       anim = null;
     }
   }
-  want.copy(moving.visible ? moving.position : focus).setY(0);
+  if (live.pivot.visible) want.copy(live.pivot.position);
   focus.lerp(want, 1 - Math.exp(-dt * 3));
   az += dt * 0.03;
-  camera.position.set(focus.x + Math.sin(az) * 14, 24, focus.z + Math.cos(az) * 14);
+  const zoom = 1 + (cfg.L - 2) * 0.35;
+  camera.position.set(focus.x + Math.sin(az) * 18 * zoom, 18 * zoom, focus.z + Math.cos(az) * 18 * zoom);
   camera.lookAt(focus);
   sun.position.set(focus.x - 14, 20, focus.z + 10);
   sun.target.position.copy(focus);
