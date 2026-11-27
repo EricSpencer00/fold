@@ -13,19 +13,36 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 // ---- search: a chain of 2x1 bricks. Each brick lies left of its length axis d and
-// hinges on the right corner of the last brick's far end. Children, in DFS order:
-// collapse (two right turns), one right turn, straight extension.
+// hinges on the right corner of the last brick's far end. A new brick extends straight,
+// then swings right as far as it can without passing through a brick.
+// Children, in DFS order: collapse (180), quarter turn (90), straight (0).
 const occ = new Set(), K = (x, y) => x + ',' + y;
-const cellsOf = b => [0, 1].map(i => K(Math.floor(b.hx + (i + .5) * b.dx + .5 * b.sx), Math.floor(b.hy + (i + .5) * b.dy + .5 * b.sy)));
+
+// cells, in brick-local units, swept by a brick turning right from 0 to th
+function sweep(th) {
+  const out = new Set(), e = 0.03;
+  for (let k = 0; k <= 90; k++) {
+    const p = th * k / 90, c = Math.cos(p), s = Math.sin(p);
+    for (let i = 0; i <= 20; i++) for (let j = 0; j <= 10; j++) {
+      const a = e + (2 - 2 * e) * i / 20, b = e + (1 - 2 * e) * j / 10;
+      out.add(K(Math.floor(a * c + b * s), Math.floor(-a * s + b * c)));
+    }
+  }
+  return [...out].map(k => k.split(',').map(Number));
+}
+const SWEEP = [0, Math.PI / 2, Math.PI].map(sweep);
+const toCell = (b, [i, j]) => K(Math.floor(b.hx + (i + .5) * b.dx + (j + .5) * b.sx), Math.floor(b.hy + (i + .5) * b.dy + (j + .5) * b.sy));
+const cellsOf = b => [[0, 0], [1, 0]].map(c => toCell(b, c));
 
 function options(b) {
-  const out = [];
+  const straight = { hx: b.hx + 2 * b.dx, hy: b.hy + 2 * b.dy, dx: b.dx, dy: b.dy, sx: b.sx, sy: b.sy }, out = [];
   for (const t of [2, 1, 0]) {
+    if (SWEEP[t].some(c => occ.has(toCell(straight, c)))) continue;
     let [dx, dy] = [b.dx, b.dy];
     for (let i = 0; i < t; i++) [dx, dy] = [dy, -dx];
-    const n = { hx: b.hx + 2 * b.dx, hy: b.hy + 2 * b.dy, dx, dy, sx: -dy, sy: dx, t, d0: [b.dx, b.dy] };
+    const n = { hx: straight.hx, hy: straight.hy, dx, dy, sx: -dy, sy: dx, t, d0: [b.dx, b.dy] };
     n.ks = cellsOf(n);
-    if (!n.ks.some(k => occ.has(k))) out.push(n);
+    out.push(n);
   }
   return out;
 }
@@ -117,7 +134,7 @@ function poseAt(m, t) { // t in seconds from the start of the forward motion
   pose(moving, m.h, m.a0 + m.turn * u, m.side, 2, Math.sin(Math.PI * u) * 0.35 * Math.abs(m.turn));
 }
 
-let anim = null;
+let anim = null, unwind = 0;
 const PAUSE = 0.06;
 function step() {
   const top = stack[stack.length - 1];
@@ -125,6 +142,7 @@ function step() {
     const n = top.opts.shift();
     n.ks.forEach(k => occ.add(k));
     stack.push({ b: n, opts: options(n) });
+    unwind = 0;
     const i = stack.length - 1, m = motion(n);
     moving.material.color.copy(hue(i)).multiplyScalar(1.25);
     anim = { dir: 1, i, m, t: 0, dur: m.ext + m.swing + PAUSE };
@@ -135,7 +153,8 @@ function step() {
     const i = stack.length, m = motion(top.b);
     bricks.count = i - offset;
     moving.material.color.copy(hue(i)).lerp(RED, 0.75);
-    anim = { dir: -1, i, m, t: 0, dur: (m.ext + m.swing) / 1.8 + PAUSE };
+    const speed = 1.8 * Math.min(1 + unwind++ / 3, 8);
+    anim = { dir: -1, i, m, t: 0, speed, dur: (m.ext + m.swing) / speed + PAUSE / 2 };
   }
   moving.visible = true;
 }
@@ -157,7 +176,7 @@ renderer.setAnimationLoop(() => {
     anim.t += dt;
     const m = anim.m, span = m.ext + m.swing;
     if (anim.dir > 0) poseAt(m, Math.min(anim.t, span));
-    else poseAt(m, Math.max(0, span - anim.t * 1.8));
+    else poseAt(m, Math.max(0, span - anim.t * anim.speed));
     if (anim.t >= anim.dur) {
       if (anim.dir > 0) addInstance(anim.i);
       moving.visible = false;
